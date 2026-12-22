@@ -1,0 +1,50 @@
+# Render Blueprint: one Docker web service (Next.js + Socket.IO in one process) and a managed PostgreSQL, both in Singapore.
+# Create it in the Render dashboard with "New > Blueprint". Values marked sync: false are asked for once, never stored here.
+services:
+  - type: web
+    name: vexora
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: 0.5c-512mb
+    # Keep one instance: live rooms are held in memory. To scale out you also need Redis (REDIS_URL) and sticky sessions.
+    numInstances: 1
+    healthCheckPath: /health
+    # GitHub Actions deploys through the deploy hook after the tests pass, so Render must not deploy on its own.
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vexora-db
+          property: connectionString
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: APP_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TRUST_PROXY_HOPS
+        value: '1'
+      - key: STORAGE_DRIVER
+        value: cloudinary
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+      - key: LOG_LEVEL
+        value: info
+
+databases:
+  - name: vexora-db
+    region: singapore
+    plan: 0.1c-256mb
+    databaseName: vexora
+    user: vexora
+    # No public access: only services in this Render account reach it over the private network.
+    ipAllowList: []

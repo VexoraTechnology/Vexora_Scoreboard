@@ -1,0 +1,501 @@
+// Vexora Esport data model.
+// Match state is stored in `matches` + `match_maps`; every organiser action is appended to `score_events`
+// together with a "before" snapshot so the last action can always be undone and audited.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  ORGANISER
+}
+
+enum TournamentStatus {
+  UPCOMING
+  ONGOING
+  COMPLETED
+}
+
+enum TournamentFormat {
+  SINGLE_ELIMINATION
+  DOUBLE_ELIMINATION
+  ROUND_ROBIN
+  GROUP_STAGE
+  SWISS
+  BATTLE_ROYALE
+}
+
+enum TournamentMode {
+  VERSUS
+  SQUAD
+  DUO
+  SOLO
+  CUSTOM
+}
+
+enum ParticipantType {
+  SQUAD
+  DUO
+  SOLO
+  CUSTOM
+}
+
+enum ParticipantStatus {
+  ACTIVE
+  ELIMINATED
+  DISQUALIFIED
+}
+
+enum BattleEntryStatus {
+  ALIVE
+  ELIMINATED
+  DISQUALIFIED
+}
+
+enum BattleAction {
+  START
+  PAUSE
+  RESUME
+  ADD_KILL
+  REMOVE_KILL
+  SET_KILLS
+  ELIMINATE
+  REVIVE
+  SET_PLACEMENT
+  ADD_BONUS
+  DISQUALIFY
+  REINSTATE
+  FINISH
+  CANCEL
+  UNDO
+  PUBLISH
+  SET_PENALTY
+}
+
+enum TeamStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum MatchFormat {
+  BO1
+  BO3
+  BO5
+  CUSTOM
+}
+
+enum MatchStatus {
+  DRAFT
+  UPCOMING
+  LIVE
+  PAUSED
+  FINISHED
+  CANCELLED
+}
+
+enum MapStatus {
+  PENDING
+  LIVE
+  FINISHED
+}
+
+enum StandingStatus {
+  ACTIVE
+  ELIMINATED
+  CHAMPION
+}
+
+enum ScoreAction {
+  START_MATCH
+  PAUSE_MATCH
+  RESUME_MATCH
+  SCORE_INCREMENT
+  SCORE_DECREMENT
+  SCORE_SET
+  SELECT_MAP
+  END_MAP
+  FINISH_MATCH
+  CANCEL_MATCH
+  UNDO
+}
+
+model User {
+  id           String       @id @default(cuid())
+  name         String
+  email        String       @unique
+  passwordHash String       @map("password_hash")
+  role         Role         @default(ORGANISER)
+  createdAt    DateTime     @default(now()) @map("created_at")
+  failedLogins Int          @default(0) @map("failed_logins")
+  lockedUntil  DateTime?    @map("locked_until")
+  scoreEvents  ScoreEvent[]
+  battleEvents BattleEvent[]
+
+  @@map("users")
+}
+
+model Tournament {
+  id           String           @id @default(cuid())
+  slug         String           @unique
+  name         String
+  game         String
+  format       TournamentFormat
+  startDate    DateTime         @map("start_date") @db.Date
+  endDate      DateTime         @map("end_date") @db.Date
+  prizePool    String?          @map("prize_pool")
+  status       TournamentStatus @default(UPCOMING)
+  rules        String?
+  logoUrl      String?          @map("logo_url")
+  mode         TournamentMode   @default(VERSUS)
+  pointsPerWin Int              @default(3) @map("points_per_win")
+  standalone   Boolean          @default(false)
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+  teams        TournamentTeam[]
+  matches      Match[]
+  standings    Standing[]
+  participants Participant[]
+  scoringRules ScoringRule[]
+  battleMatches BattleMatch[]
+
+  @@index([standalone, status])
+  @@index([status, startDate])
+  @@map("tournaments")
+}
+
+model Team {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  tag         String
+  logoUrl     String?          @map("logo_url")
+  region      String
+  socialLinks Json             @default("{}") @map("social_links")
+  status      TeamStatus       @default(ACTIVE)
+  createdAt   DateTime         @default(now()) @map("created_at")
+  tournaments TournamentTeam[]
+  standings   Standing[]
+  matchesAsA  Match[]          @relation("MatchTeamA")
+  matchesAsB  Match[]          @relation("MatchTeamB")
+  matchesWon  Match[]          @relation("MatchWinner")
+  mapsWon     MatchMap[]       @relation("MapWinner")
+  scoreEvents ScoreEvent[]
+
+  @@map("teams")
+}
+
+model TournamentTeam {
+  tournamentId String     @map("tournament_id")
+  teamId       String     @map("team_id")
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  team         Team       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([tournamentId, teamId])
+  @@index([teamId])
+  @@map("tournament_teams")
+}
+
+model Match {
+  id           String       @id @default(cuid())
+  tournamentId String       @map("tournament_id")
+  teamAId      String       @map("team_a_id")
+  teamBId      String       @map("team_b_id")
+  stage        String       @default("Group Stage")
+  format       MatchFormat  @default(BO3)
+  bestOf       Int          @default(3) @map("best_of")
+  status       MatchStatus  @default(UPCOMING)
+  scheduledAt  DateTime     @map("scheduled_at")
+  startedAt    DateTime?    @map("started_at")
+  finishedAt   DateTime?    @map("finished_at")
+  streamUrl    String?      @map("stream_url")
+  winnerTeamId String?      @map("winner_team_id")
+  version      Int          @default(0)
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+  tournament   Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  teamA        Team         @relation("MatchTeamA", fields: [teamAId], references: [id], onDelete: Restrict)
+  teamB        Team         @relation("MatchTeamB", fields: [teamBId], references: [id], onDelete: Restrict)
+  winner       Team?        @relation("MatchWinner", fields: [winnerTeamId], references: [id], onDelete: SetNull)
+  maps         MatchMap[]
+  events       ScoreEvent[]
+
+  @@index([tournamentId, scheduledAt])
+  @@index([status, scheduledAt])
+  @@index([teamAId])
+  @@index([teamBId])
+  @@map("matches")
+}
+
+model MatchMap {
+  id           String       @id @default(cuid())
+  matchId      String       @map("match_id")
+  mapNumber    Int          @map("map_number")
+  mapName      String?      @map("map_name")
+  status       MapStatus    @default(PENDING)
+  teamAScore   Int          @default(0) @map("team_a_score")
+  teamBScore   Int          @default(0) @map("team_b_score")
+  winnerTeamId String?      @map("winner_team_id")
+  match        Match        @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  winner       Team?        @relation("MapWinner", fields: [winnerTeamId], references: [id], onDelete: SetNull)
+  events       ScoreEvent[]
+
+  @@unique([matchId, mapNumber])
+  @@map("match_maps")
+}
+
+model ScoreEvent {
+  id          Int         @id @default(autoincrement())
+  matchId     String      @map("match_id")
+  mapId       String?     @map("map_id")
+  teamId      String?     @map("team_id")
+  action      ScoreAction
+  oldScore    Int?        @map("old_score")
+  newScore    Int?        @map("new_score")
+  createdById String      @map("created_by")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  undoneAt    DateTime?   @map("undone_at")
+  metadata    Json?
+  match       Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  map         MatchMap?   @relation(fields: [mapId], references: [id], onDelete: SetNull)
+  team        Team?       @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  createdBy   User        @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([matchId, id])
+  @@map("score_events")
+}
+
+model Standing {
+  tournamentId  String         @map("tournament_id")
+  teamId        String         @map("team_id")
+  matchesPlayed Int            @default(0) @map("matches_played")
+  wins          Int            @default(0)
+  losses        Int            @default(0)
+  points        Int            @default(0)
+  mapDifference Int            @default(0) @map("map_difference")
+  status        StandingStatus @default(ACTIVE)
+  isEliminated  Boolean        @default(false) @map("is_eliminated")
+  tournament    Tournament     @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  team          Team           @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([tournamentId, teamId])
+  @@map("standings")
+}
+
+model Participant {
+  id           String              @id @default(cuid())
+  tournamentId String              @map("tournament_id")
+  type         ParticipantType
+  name         String
+  tag          String?
+  logoUrl      String?             @map("logo_url")
+  avatarUrl    String?             @map("avatar_url")
+  region       String?
+  socialLinks  Json                @default("{}") @map("social_links")
+  status       ParticipantStatus   @default(ACTIVE)
+  sortOrder    Int                 @default(0) @map("sort_order")
+  createdAt    DateTime            @default(now()) @map("created_at")
+  tournament   Tournament          @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  members      ParticipantMember[]
+  entries      BattleEntry[]
+  events       BattleEvent[]
+
+  @@unique([tournamentId, name])
+  @@index([tournamentId, sortOrder])
+  @@map("participants")
+}
+
+model ParticipantMember {
+  id              String             @id @default(cuid())
+  participantId   String             @map("participant_id")
+  playerName      String             @map("player_name")
+  playerAvatarUrl String?            @map("player_avatar_url")
+  role            String?
+  status          ParticipantStatus  @default(ACTIVE)
+  sortOrder       Int                @default(0) @map("sort_order")
+  participant     Participant        @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  stats           BattleMemberStat[]
+
+  @@index([participantId])
+  @@map("participant_members")
+}
+
+model ScoringRule {
+  tournamentId      String     @map("tournament_id")
+  placement         Int
+  placementPoints   Int        @default(0) @map("placement_points")
+  eliminationPoints Int        @default(1) @map("elimination_points")
+  bonusPoints       Int        @default(0) @map("bonus_points")
+  tournament        Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@id([tournamentId, placement])
+  @@map("scoring_rules")
+}
+
+model BattleMatch {
+  id                 String         @id @default(cuid())
+  tournamentId       String         @map("tournament_id")
+  mode               TournamentMode
+  matchNumber        Int            @map("match_number")
+  mapName            String?        @map("map_name")
+  title              String?
+  modeLabel          String?        @map("mode_label")
+  status             MatchStatus    @default(UPCOMING)
+  scheduledAt        DateTime       @map("scheduled_at")
+  startedAt          DateTime?      @map("started_at")
+  endedAt            DateTime?      @map("ended_at")
+  streamUrl          String?        @map("stream_url")
+  version            Int            @default(0)
+  nextEliminationSeq Int            @default(1) @map("next_elimination_seq")
+  previousRanks      Json           @default("{}") @map("previous_ranks")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+  tournament         Tournament     @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  entries            BattleEntry[]
+  events             BattleEvent[]
+
+  @@unique([tournamentId, matchNumber])
+  @@index([status, scheduledAt])
+  @@index([tournamentId, status])
+  @@map("battle_matches")
+}
+
+model BattleEntry {
+  id                String             @id @default(cuid())
+  matchId           String             @map("match_id")
+  participantId     String             @map("participant_id")
+  status            BattleEntryStatus  @default(ALIVE)
+  kills             Int                @default(0)
+  manualBonus       Int                @default(0) @map("manual_bonus")
+  penaltyPoints     Int                @default(0) @map("penalty_points")
+  penaltyReason     String?            @map("penalty_reason")
+  eliminationSeq    Int?               @map("elimination_seq")
+  placementOverride Int?               @map("placement_override")
+  finalPlacement    Int?               @map("final_placement")
+  match             BattleMatch        @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  participant       Participant        @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  stats             BattleMemberStat[]
+
+  @@unique([matchId, participantId])
+  @@index([participantId])
+  @@map("battle_entries")
+}
+
+model BattleEvent {
+  id            Int          @id @default(autoincrement())
+  matchId       String       @map("match_id")
+  participantId String?      @map("participant_id")
+  action        BattleAction
+  oldValue      Int?         @map("old_value")
+  newValue      Int?         @map("new_value")
+  pointsChange  Int?         @map("points_change")
+  createdById   String       @map("created_by")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  undoneAt      DateTime?    @map("undone_at")
+  metadata      Json?
+  match         BattleMatch  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  participant   Participant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+  createdBy     User         @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([matchId, id])
+  @@map("battle_events")
+}
+
+model BattleMemberStat {
+  id              String            @id @default(cuid())
+  entryId         String            @map("entry_id")
+  memberId        String            @map("member_id")
+  kills           Int               @default(0)
+  damage          Int               @default(0)
+  survivalSeconds Int               @default(0) @map("survival_seconds")
+  status          ParticipantStatus @default(ACTIVE)
+  entry           BattleEntry       @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  member          ParticipantMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([entryId, memberId])
+  @@map("battle_member_stats")
+}
+
+model ContactMessage {
+  id        String    @id @default(cuid())
+  name      String
+  email     String
+  subject   String
+  message   String
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("contact_messages")
+}
+
+model NewsletterSubscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("newsletter_subscribers")
+}
+
+model Sponsor {
+  id         String   @id @default(cuid())
+  name       String
+  logoUrl    String?  @map("logo_url")
+  websiteUrl String?  @map("website_url")
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("sponsors")
+}
+
+// Monthly / Weekly Mania pages: a light showcase of the teams that qualified (name + logo only, no rosters).
+model ManiaTournament {
+  id          String          @id @default(cuid())
+  name        String
+  type        String
+  description String?
+  startDate   DateTime?       @map("start_date") @db.Date
+  endDate     DateTime?       @map("end_date") @db.Date
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+  teams       QualifiedTeam[]
+
+  @@index([createdAt])
+  @@map("mania_tournaments")
+}
+
+model QualifiedTeam {
+  id        String          @id @default(cuid())
+  maniaId   String          @map("mania_id")
+  teamName  String          @map("team_name")
+  logoUrl   String?         @map("logo_url")
+  sortOrder Int             @default(0) @map("sort_order")
+  createdAt DateTime        @default(now()) @map("created_at")
+  mania     ManiaTournament @relation(fields: [maniaId], references: [id], onDelete: Cascade)
+
+  @@unique([maniaId, teamName])
+  @@index([maniaId, sortOrder])
+  @@map("qualified_teams")
+}
+
+// Players the organiser chooses to feature on the public Top Scores page.
+model TopPerformer {
+  id           String   @id @default(cuid())
+  playerName   String   @map("player_name")
+  teamName     String   @map("team_name")
+  photoUrl     String?  @map("photo_url")
+  kills        Int      @default(0)
+  points       Int      @default(0)
+  isMvp        Boolean  @default(false) @map("is_mvp")
+  notes        String?
+  displayOrder Int      @default(0) @map("display_order")
+  isVisible    Boolean  @default(true) @map("is_visible")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@index([isVisible, displayOrder])
+  @@map("top_performers")
+}

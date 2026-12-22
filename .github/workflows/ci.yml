@@ -1,0 +1,82 @@
+# Builds and tests every push and pull request; a push to main that passes is then deployed (Render deploy hook).
+name: CI and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vexora
+          POSTGRES_PASSWORD: vexora
+          POSTGRES_DB: vexora_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U vexora -d vexora_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://vexora:vexora@localhost:5432/vexora_test?schema=public
+      AUTH_SECRET: ci-only-secret-ci-only-secret-ci-only-secret
+      APP_URL: http://localhost:3000
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      # Informational until it has passed once on your repository; then remove continue-on-error to make drift fail the build.
+      - name: Schema drift report
+        continue-on-error: true
+        run: |
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:integration
+      - run: npm run build
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+    steps:
+      - name: Trigger the Render deploy
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::warning::RENDER_DEPLOY_HOOK_URL is not set, so nothing was deployed. See DEPLOYMENT.md."
+            exit 0
+          fi
+          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+      - name: Check the site is healthy
+        if: env.RENDER_DEPLOY_HOOK_URL != '' && env.PRODUCTION_URL != ''
+        run: |
+          sleep 60
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent --show-error "$PRODUCTION_URL/health"; then exit 0; fi
+            sleep 15
+          done
+          echo "::error::$PRODUCTION_URL/health did not become healthy"
+          exit 1

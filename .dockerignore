@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.env
+.env.*
+!.env.example
+uploads
+coverage
+src/generated
+*.tsbuildinfo
+npm-debug.log*
+Dockerfile
+docker-compose.yml

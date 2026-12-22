@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+/uploads/
+.env
+.env.local
+.env.production
+.env.*.local
+*.tsbuildinfo
+next-env.d.ts
+src/generated/
+.playwright-mcp/
+.DS_Store
